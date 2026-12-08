@@ -203,6 +203,45 @@ class CostTracker:
         )
         logger.info("Monthly budgets reset for all active strategies")
 
+    def set_budget(self, strategy_name: str, monthly_budget: float = None,
+                   max_months: int = None, status: str = None):
+        """Update budget parameters for a strategy.
+
+        Args:
+            strategy_name: Strategy to update
+            monthly_budget: New monthly budget in USD (None to keep current)
+            max_months: New max months limit (None to keep current)
+            status: New status ('active', 'paused', 'retired') (None to keep)
+        """
+        # Ensure budget record exists
+        self.get_budget(strategy_name)
+
+        updates = []
+        params = []
+        if monthly_budget is not None:
+            updates.append('monthly_budget_usd = %s')
+            params.append(monthly_budget)
+        if max_months is not None:
+            updates.append('max_months = %s')
+            params.append(max_months)
+        if status is not None:
+            updates.append('status = %s')
+            params.append(status)
+
+        if not updates:
+            return
+
+        updates.append('updated_at = %s')
+        params.append(datetime.now().isoformat())
+        params.append(strategy_name)
+
+        self.db.execute(
+            f'''UPDATE strategy_advisor_budget SET
+                {', '.join(updates)}
+                WHERE strategy_name = %s''',
+            tuple(params)
+        )
+
     def get_all_budgets(self) -> List[Dict]:
         """Get budget status for all strategies."""
         rows = self.db.execute(
