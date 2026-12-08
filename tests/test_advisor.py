@@ -202,3 +202,54 @@ def test_prompt_differs_in_kind_between_strategies():
 
 if __name__ == '__main__':
     sys.exit(pytest.main([__file__, '-v']))
+
+
+# ---------------------------------------------------------------------------
+# Budget management (set-budget / set-all-budgets)
+# ---------------------------------------------------------------------------
+
+def _budget_updates(db):
+    return [(" ".join(q.split()), p) for q, p, _ in db.calls
+            if " ".join(q.split()).startswith("UPDATE strategy_advisor_budget")]
+
+
+def test_set_budget_changes_only_what_was_given():
+    db = FakeDB()
+    CostTracker(db).set_budget("alpha", monthly_budget=2.5)
+    (query, params), = _budget_updates(db)
+    assert "monthly_budget_usd = %s" in query
+    assert "max_months" not in query and "status = %s" not in query
+    assert params[0] == 2.5 and params[-1] == "alpha"
+
+
+def test_set_budget_can_change_everything_at_once():
+    db = FakeDB()
+    CostTracker(db).set_budget("alpha", monthly_budget=3.0, max_months=6, status="paused")
+    (query, params), = _budget_updates(db)
+    assert params[:3] == (3.0, 6, "paused") and params[-1] == "alpha"
+    assert query.endswith("WHERE strategy_name = %s")
+
+
+def test_set_budget_with_nothing_to_change_writes_nothing():
+    db = FakeDB()
+    CostTracker(db).set_budget("alpha")
+    assert _budget_updates(db) == []
+
+
+def test_set_budget_accepts_zero_as_a_budget():
+    """Zero is a real value (stop spending), not 'leave unchanged'."""
+    db = FakeDB()
+    CostTracker(db).set_budget("alpha", monthly_budget=0.0)
+    (query, params), = _budget_updates(db)
+    assert params[0] == 0.0
+
+
+def test_budget_commands_are_registered(monkeypatch, capsys):
+    import falcon_core.advisor_cli as cli
+    for argv in (["falcon-advisor", "set-budget", "--help"],
+                 ["falcon-advisor", "set-all-budgets", "--help"]):
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as stop:
+            cli.main()
+        assert stop.value.code == 0
+        assert "--monthly" in capsys.readouterr().out
