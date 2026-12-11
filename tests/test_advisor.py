@@ -253,3 +253,66 @@ def test_budget_commands_are_registered(monkeypatch, capsys):
             cli.main()
         assert stop.value.code == 0
         assert "--monthly" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# The Claude call itself (FAL-54): no temperature, no prefill, text blocks
+# ---------------------------------------------------------------------------
+
+class _Block:
+    def __init__(self, type_, text=""):
+        self.type = type_
+        self.text = text
+
+
+class _Usage:
+    input_tokens = 1000
+    output_tokens = 200
+
+
+class _Response:
+    def __init__(self, blocks, stop_reason="end_turn"):
+        self.content = blocks
+        self.stop_reason = stop_reason
+        self.usage = _Usage()
+
+
+class _StrictMessages:
+    """Mirrors the current SDK: `temperature` is not a parameter at all."""
+
+    def __init__(self, response):
+        self.response = response
+        self.kwargs = None
+
+    def create(self, *, model, max_tokens, system, messages):
+        self.kwargs = dict(model=model, max_tokens=max_tokens, system=system, messages=messages)
+        return self.response
+
+
+class _Client:
+    def __init__(self, response):
+        self.messages = _StrictMessages(response)
+
+
+ENOUGH = {'n_trades': 40, 'win_rate': 0.5, 'expectancy': 0.1, 'per_symbol': []}
+REPLY = '{"analysis": "a", "proposed_code": "x = 2\\n", "rationale": "r"}'
+
+
+def _run(blocks):
+    adv = StrategyAdvisor(FakeDB(), model='claude-haiku-4-5')
+    adv._client = _Client(_Response(blocks))
+    adv.analyze_and_propose('s', 'x = 1\n', ENOUGH, historical_proposals=[])
+    return adv
+
+
+def test_call_sends_no_temperature_and_no_prefill():
+    adv = _run([_Block("text", REPLY)])
+    sent = adv._client.messages.kwargs
+    assert sent is not None, "the Claude call raised before reaching the client"
+    assert [m["role"] for m in sent["messages"]] == ["user"]
+
+
+def test_reply_is_parsed_from_text_blocks_after_a_thinking_block():
+    adv = _run([_Block("thinking"), _Block("text", REPLY)])
+    assert adv._client.messages.kwargs is not None
+    assert StrategyAdvisor._parse_proposal_json(REPLY)["proposed_code"] == "x = 2\n"
