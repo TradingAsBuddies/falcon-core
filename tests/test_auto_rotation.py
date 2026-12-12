@@ -97,7 +97,8 @@ def test_a_strategy_stuck_in_review_is_retired_after_the_limit():
 
 
 def test_paper_trading_is_never_moved_to_live_automatically():
-    row = _row("alpha", status="paper_trading", paper_sharpe=3.0, paper_win_rate=0.9)
+    row = _row("alpha", status="paper_trading", paper_sharpe=3.0, paper_win_rate=0.9,
+               paper_total_trades=10)
     db = FakeDB([row])
     actions = seeder.auto_rotate(db)
     assert db.wrote("UPDATE strategy_roster") == []

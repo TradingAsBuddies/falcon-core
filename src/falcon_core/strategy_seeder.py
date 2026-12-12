@@ -16,7 +16,9 @@ Usage:
 import argparse
 import json
 import logging
+import math
 import os
+import statistics
 import sys
 from datetime import datetime
 from typing import Any, Dict, List, Optional
@@ -421,6 +423,87 @@ def demote_strategy(db, strategy_name: str, reason: str = ""):
     print(f"Demoted '{strategy_name}': {current_status} -> review (reason: {reason or 'N/A'})")
 
 
+def compute_paper_metrics(db, strategy_name: str) -> Optional[Dict[str, Any]]:
+    """
+    Compute paper-trading metrics for a strategy from its orders.
+
+    Reads the ``orders`` table (which has a ``strategy`` column and a ``pnl``
+    column). Returns ``paper_sharpe``, ``paper_win_rate``,
+    ``paper_profit_factor`` and ``paper_total_trades`` — or ``None`` if the
+    strategy has no paper orders yet.
+    """
+    orders = db.execute(
+        '''SELECT pnl FROM orders
+           WHERE strategy = %s ORDER BY timestamp''',
+        (strategy_name,), fetch='all',
+    )
+    if not orders:
+        return None
+
+    pnls = []
+    for o in orders:
+        # Rows may be dicts (FakeDB) or sqlite3.Row objects (real DB)
+        try:
+            pnl = o['pnl']
+        except (TypeError, KeyError):
+            pnl = None
+        if pnl is not None:
+            pnls.append(float(pnl))
+
+    if not pnls:
+        return None
+
+    winning = [p for p in pnls if p > 0]
+    losing = [p for p in pnls if p <= 0]
+    win_rate = len(winning) / len(pnls) if pnls else 0.0
+    gross_profit = sum(winning) if winning else 0.0
+    gross_loss = abs(sum(losing)) if losing else 0.0
+    profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else 0.0
+
+    # Sharpe from the per-order P&L series treated as period returns on a
+    # fixed starting capital. Build a pseudo-equity curve from cumulative P&L.
+    equity = []
+    running = 0.0
+    for p in pnls:
+        running += p
+        equity.append(running)
+    if len(equity) < 2:
+        paper_sharpe = 0.0
+    else:
+        rets = [(equity[i] - equity[i-1]) / max(abs(equity[i-1]), 1.0) for i in range(1, len(equity))]
+        mean_r = sum(rets) / len(rets)
+        sd = statistics.stdev(rets) if len(rets) > 1 else 0.0
+        paper_sharpe = (mean_r / sd * math.sqrt(252)) if sd > 0 else 0.0
+
+    return {
+        'paper_sharpe': round(paper_sharpe, 4),
+        'paper_win_rate': round(win_rate, 4),
+        'paper_profit_factor': round(profit_factor, 4),
+        'paper_total_trades': len(pnls),
+    }
+
+
+def store_paper_metrics(db, strategy_name: str, metrics: Dict[str, Any], now_str: str) -> None:
+    """Persist computed paper metrics onto the strategy_roster row."""
+    db.execute(
+        '''UPDATE strategy_roster SET
+           paper_sharpe = %s,
+           paper_win_rate = %s,
+           paper_profit_factor = %s,
+           paper_total_trades = %s,
+           updated_at = %s
+           WHERE strategy_name = %s''',
+        (
+            metrics['paper_sharpe'],
+            metrics['paper_win_rate'],
+            metrics['paper_profit_factor'],
+            metrics['paper_total_trades'],
+            now_str,
+            strategy_name,
+        ),
+    )
+
+
 # ── Promotion / Demotion Gates ──────────────────────────────────────
 #
 # Lifecycle:  backtest → paper_trading → live → (demote) → review → backtest
@@ -578,18 +661,50 @@ def auto_rotate(db, dry_run: bool = False) -> Dict[str, Any]:
                     'note': f"sharpe={sharpe:+.2f} wr={win_rate:.1%} trades={recent_trades} days={days_since}"
                 })
 
-        # ── Paper Trading → Live (future) ──
+        # ── Paper Trading → Live ──
         elif status == 'paper_trading':
-            # For now, just check if paper metrics exist and are positive
-            if paper_sharpe is not None:
-                gates = PROMOTION_GATES['to_live']
-                if (paper_sharpe >= gates['min_paper_sharpe'] and
-                    float(row.get('paper_win_rate') or 0) >= gates['min_paper_win_rate']):
-                    reason = f"Ready for live: paper_sharpe={paper_sharpe:+.2f}"
-                    actions['promoted'].append({'name': name, 'reason': reason, 'to': 'live'})
-                    logger.info(f"  {name}: READY for live — {reason}")
-                    # Don't auto-promote to live — that requires human approval
-            actions['unchanged'].append({'name': name, 'status': status})
+            gates = PROMOTION_GATES['to_live']
+
+            # Compute paper metrics when they are missing or below the trade
+            # minimum. Existing valid metrics are left untouched — they were
+            # stored by a prior computation cycle.
+            if paper_sharpe is None:
+                metrics = compute_paper_metrics(db, name)
+                if metrics is not None:
+                    store_paper_metrics(db, name, metrics, now_str)
+                    paper_sharpe = metrics['paper_sharpe']
+                    paper_win_rate = metrics['paper_win_rate']
+                    paper_total_trades = metrics['paper_total_trades']
+                else:
+                    paper_sharpe = None
+                    paper_win_rate = None
+                    paper_total_trades = 0
+            else:
+                paper_win_rate = float(row.get('paper_win_rate') or 0)
+                paper_total_trades = row.get('paper_total_trades') or 0
+
+            # Only evaluate readiness if we have enough trades to be meaningful
+            has_sufficient_trades = paper_total_trades >= gates['min_paper_trades']
+
+            if (has_sufficient_trades and paper_sharpe is not None and
+                paper_sharpe >= gates['min_paper_sharpe'] and
+                paper_win_rate >= gates['min_paper_win_rate']):
+                reason = (
+                    f"Ready for live: paper_sharpe={paper_sharpe:+.2f}, "
+                    f"wr={paper_win_rate:.1%}, trades={paper_total_trades}"
+                )
+                actions['promoted'].append({'name': name, 'reason': reason, 'to': 'live'})
+                logger.info(f"  {name}: READY for live — {reason}")
+                # Don't auto-promote to live — that requires human approval
+            elif paper_sharpe is not None:
+                reason = (
+                    f"Paper metrics: sharpe={paper_sharpe:+.2f}, "
+                    f"wr={paper_win_rate:.1%}, trades={paper_total_trades} "
+                    f"(need {gates['min_paper_trades']})"
+                )
+                actions['unchanged'].append({'name': name, 'status': status, 'note': reason})
+            else:
+                actions['unchanged'].append({'name': name, 'status': status})
 
         # ── Review → Backtest or Retire ──
         elif status == 'review':
