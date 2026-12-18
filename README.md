@@ -59,6 +59,12 @@ Set `FALCON_BENCH_MACHINE` to a label (for example `primary`) to tag rows; the
 hostname is never recorded. Exit codes: 0 ok, 1 failed, 3 regression,
 4 not comparable.
 
+The `bench` GitHub Actions workflow (`.github/workflows/bench.yml`) runs the
+unit tests and the synthetic bench against the committed baseline on every
+pull request and on pushes to `main`, on Python 3.11 and 3.12. An intended
+change to the engine or metrics regenerates `bench/synthetic-baseline.jsonl`
+in the same PR.
+
 ### Configuration
 Environment variables:
 - `DB_TYPE` - `sqlite` or `postgresql`
