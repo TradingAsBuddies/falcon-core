@@ -19,7 +19,7 @@ Shared library + base container image for the Falcon platform. Everything else d
 
 ## Interfaces
 - Console scripts: `falcon-backtest`, `falcon-data-sync`, `falcon-strategy-seed`,
-  `falcon-migrate-strategies`.
+  `falcon-migrate-strategies`, `falcon-bench`.
 - Python package `falcon_core` imported by falcon-trader / -strategies / -screener.
 
 ## Dependencies
@@ -81,6 +81,18 @@ validation, no curve-fitting to a tiny window.
   proposals that differ in KIND (entry/threshold vs exit/filter/edge) and each cites the
   real `total_trades` + expectancy. A generic "adjust the lookback" for both = FAIL.
 - A 0-to-6-trade strategy spends ZERO tokens (gated before the Claude call).
+
+## Benchmark (`bench.py`, `bench_cli.py`)
+`falcon-bench` is the improvement loop's yardstick. A suite (JSON) pins symbols, interval,
+windows (`in_sample` for tuning, `oos` for scoring), costs and `min_trades` (default 30).
+North-star metric: trade-weighted net expectancy (bps) over valid strategies on `oos`.
+Rows record `git_sha` and `data_hash` (content hash of the loaded bars); comparison refuses
+rows whose suite, window or data hash differ. `--synthetic` runs seeded bars and two
+reference fixtures (`bench_sma_cross`, `bench_mean_revert`, not trading strategies) so CI
+can catch engine/metric regressions without keys; `tests/test_bench.py` checks it against
+`bench/synthetic-baseline.jsonl` exactly. A change that intentionally moves engine results
+regenerates that baseline in the same PR. Real suites and their logs belong with the
+private strategies, not in this repo. Strategies are scored with class-default params (v1).
 
 ## Status / notes
 - lxml baked in (foreman ANSWER-016) so `yfinance.get_earnings_dates` works.
