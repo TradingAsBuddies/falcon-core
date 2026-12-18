@@ -1,0 +1,16 @@
+{
+  "name": "falcon-core-example",
+  "version": 1,
+  "symbols": ["SPY", "QQQ", "IWM", "AAPL", "MSFT", "NVDA", "AMD", "TSLA", "META", "AMZN"],
+  "interval": "5m",
+  "windows": {
+    "in_sample": {"start": "2026-06-01", "end": "2026-08-31"},
+    "oos": {"start": "2026-09-01", "end": "2026-11-30"}
+  },
+  "strategies": [],
+  "source": "flatfiles",
+  "min_trades": 30,
+  "initial_capital": 100000,
+  "commission": 0.001,
+  "slippage": 0.001
+}
