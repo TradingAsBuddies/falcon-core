@@ -35,6 +35,7 @@ class FakeDB:
     def __init__(self):
         self.calls = []
         self.api_usage_rows = []
+        self.proposal_rows = []
         self.budget = {
             'strategy_name': None,
             'monthly_budget_usd': 1.00,
@@ -58,6 +59,7 @@ class FakeDB:
             b['strategy_name'] = params[0] if params else None
             return b
         if q.startswith("INSERT INTO strategy_proposals"):
+            self.proposal_rows.append(params)
             return 4242
         if q.startswith("SELECT") and fetch == 'all':
             return []
@@ -198,6 +200,158 @@ def test_prompt_differs_in_kind_between_strategies():
     assert '"n_trades": 19' in p_off
     # bella_fade is a 0/0 strategy -> would also fail the <30 gate upstream
     assert (BELLA['n_trades'] or 0) < 30
+
+
+# ---------------------------------------------------------------------------
+# stop_reason / parse_failed path (issue #18)
+# ---------------------------------------------------------------------------
+
+class _FakeResponse:
+    """Fake anthropic response carrying usage and stop_reason."""
+
+    def __init__(self, text, stop_reason):
+        self.content = [type('Content', (), {'text': text})()]
+        self.stop_reason = stop_reason
+        self.usage = type('Usage', (), {'input_tokens': 1000, 'output_tokens': 500})()
+
+
+class _FakeMessages:
+    def __init__(self, response):
+        self._response = response
+    def create(self, **kw):
+        return self._response
+
+
+class _FakeClient:
+    """Fake anthropic client returning a preconfigured response."""
+
+    def __init__(self, response):
+        self.messages = _FakeMessages(response)
+
+
+def _make_advisor(db, client_response):
+    adv = StrategyAdvisor(db, model='claude-haiku-4-5')
+    adv._client = client_response  # bypass lazy client init
+    return adv
+
+
+def test_record_failed_proposal_stores_raw_content():
+    """Failed proposal row must keep the raw text (truncated) for debugging."""
+    db = FakeDB()
+    adv = StrategyAdvisor(db)
+    raw = '{' + 'x' * 20000  # 20001 chars, exceeds 10000 cap
+    adv._record_failed_proposal(
+        'my_strategy', 'truncated', 'max_tokens', raw, cost=0.01,
+    )
+    params = db.proposal_rows[0]
+    # proposed_code holds the truncated raw text
+    proposed_code = params[3]
+    assert len(proposed_code) <= 10050  # cap + truncation note
+    assert proposed_code.startswith('{')
+    assert 'truncated' in proposed_code
+    # stop_reason appears in analysis_summary and change_description
+    assert 'max_tokens' in params[4]
+    assert 'max_tokens' in params[5]
+    assert params[9] == 'parse_failed'
+
+
+def test_record_failed_proposal_stores_short_raw_content():
+    """Short raw content is stored as-is (no truncation note)."""
+    db = FakeDB()
+    adv = StrategyAdvisor(db)
+    raw = '{"proposed_code": "print(1)"}'
+    adv._record_failed_proposal(
+        'my_strategy', 'invalid_json', None, raw, cost=0.01,
+    )
+    params = db.proposal_rows[0]
+    assert params[3] == raw  # stored verbatim when under cap
+
+
+def test_get_historical_proposals_excludes_parse_failed():
+    """parse_failed rows must not pollute the next prompt's history."""
+    db = FakeDB()
+
+    captured = {}
+
+    def fake_execute(query, params=None, fetch=None):
+        q = " ".join(query.split())
+        captured['query'] = q
+        if "FROM strategy_proposals" in q and fetch == 'all':
+            return []
+        return []
+
+    db.execute = fake_execute
+    adv = StrategyAdvisor(db)
+    adv._get_historical_proposals('my_strategy')
+    # The generated SQL must filter out parse_failed rows
+    assert "status != 'parse_failed'" in captured['query']
+
+
+def test_max_tokens_stop_reason_records_parse_failed():
+    """stop_reason == 'max_tokens' records a parse_failed row instead of
+    silently dropping the proposal (issue #18)."""
+    db = FakeDB()
+    response = _FakeResponse('{incomplete json without closing', 'max_tokens')
+    client = _FakeClient(response)
+    adv = _make_advisor(db, client)
+
+    backtest_results = {
+        'n_trades': 50,
+        'n_signals': 40,
+        'win_rate': 0.4,
+        'expectancy': -0.1,
+        'total_return': -0.02,
+        'per_symbol': [
+            {'symbol': 'AAPL', 'n_trades': 25, 'win_rate': 0.5, 'total_return': 0.01},
+            {'symbol': 'TSLA', 'n_trades': 25, 'win_rate': 0.3, 'total_return': -0.03},
+        ],
+    }
+
+    result = adv.analyze_and_propose(
+        strategy_name='my_strategy',
+        strategy_code='class Strat:\n    pass\n',
+        backtest_results=backtest_results,
+    )
+
+    # No proposal returned (truncated)
+    assert result is None
+    # A parse_failed row was recorded with raw content
+    assert len(db.proposal_rows) == 1
+    params = db.proposal_rows[0]
+    assert params[1] == 'parse_failed'   # proposal_type
+    assert 'max_tokens' in params[4]     # analysis_summary mentions stop_reason
+    assert len(params[3]) > 0            # proposed_code holds raw text (not '')
+    # API usage was still recorded (spend is not invisible)
+    assert len(db.api_usage_rows) == 1
+
+
+def test_max_tokens_proposal_content_truncated_at_cap():
+    """Very long raw content is truncated to the cap in the failed row."""
+    db = FakeDB()
+    long_text = '{' + 'y' * 50000  # 50001 chars
+    response = _FakeResponse(long_text, 'max_tokens')
+    client = _FakeClient(response)
+    adv = _make_advisor(db, client)
+
+    backtest_results = {
+        'n_trades': 50,
+        'n_signals': 40,
+        'win_rate': 0.4,
+        'expectancy': -0.1,
+        'total_return': -0.02,
+        'per_symbol': [],
+    }
+
+    adv.analyze_and_propose(
+        strategy_name='my_strategy',
+        strategy_code='class Strat:\n    pass\n',
+        backtest_results=backtest_results,
+    )
+
+    params = db.proposal_rows[0]
+    raw_stored = params[3]
+    assert len(raw_stored) <= 10050  # cap + note
+    assert 'truncated' in raw_stored
 
 
 if __name__ == '__main__':

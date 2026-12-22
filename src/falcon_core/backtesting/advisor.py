@@ -318,6 +318,12 @@ class StrategyAdvisor:
         (falcon-core#18). The row makes it visible and gives the sentinel
         something to count.
         """
+        # Truncate raw content to a sane cap so a failed row stays debuggable
+        # without bloating the proposals table.
+        _RAW_CAP = 10_000
+        raw_text = raw_content or ''
+        if len(raw_text) > _RAW_CAP:
+            raw_text = raw_text[:_RAW_CAP] + f'\n... [truncated, {len(raw_content)} total chars]'
         try:
             self.db.execute(
                 """INSERT INTO strategy_proposals
@@ -329,9 +335,9 @@ class StrategyAdvisor:
                     strategy_name,
                     'parse_failed',
                     '',
-                    '',
+                    raw_text,
                     f'reason={reason}; stop_reason={stop_reason}',
-                    f'Advisor response unusable: {reason}',
+                    f'Advisor response unusable: {reason} (stop_reason={stop_reason}, raw stored in proposed_code)',
                     None,
                     cost,
                     datetime.now().isoformat(),
@@ -370,6 +376,7 @@ class StrategyAdvisor:
                       proposed_sharpe, proposed_win_rate, proposed_total_return
                FROM strategy_proposals
                WHERE strategy_name = %s
+                 AND status != 'parse_failed'
                ORDER BY created_at DESC LIMIT %s''',
             (strategy_name, limit), fetch='all'
         )

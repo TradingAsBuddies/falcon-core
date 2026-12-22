@@ -463,4 +463,51 @@ def create_api_routes(app, results_store: BacktestResultsStore):
         results = results_store.get_parameter_history(strategy_name, param)
         return jsonify(results)
 
+    @app.route('/api/advisor/proposals', methods=['GET'])
+    def get_advisor_proposals():
+        """List advisor proposals with optional status filter and count summary."""
+        from falcon_core.backtesting.advisor import StrategyAdvisor
+
+        status = request.args.get('status', 'pending')
+        db = results_store._db_manager if hasattr(results_store, '_db_manager') else None
+
+        # Build query based on status filter
+        if status == 'all':
+            rows = db.execute(
+                '''SELECT id, strategy_name, proposal_type, status,
+                          api_cost_usd, created_at
+                   FROM strategy_proposals
+                   ORDER BY created_at DESC''',
+                fetch='all',
+            )
+        else:
+            rows = db.execute(
+                '''SELECT id, strategy_name, proposal_type, status,
+                          api_cost_usd, created_at
+                   FROM strategy_proposals
+                   WHERE status = %s
+                   ORDER BY created_at DESC''',
+                (status,), fetch='all',
+            )
+
+        total_count = len(rows) if rows else 0
+
+        # Count by status across ALL statuses for the summary
+        all_rows = db.execute(
+            '''SELECT status, COUNT(*) as cnt
+               FROM strategy_proposals
+               GROUP BY status''',
+            fetch='all',
+        )
+        status_counts = {row['status']: row['cnt'] for row in all_rows} if all_rows else {}
+
+        proposal_rows = rows or []
+
+        return jsonify({
+            'proposals': proposal_rows,
+            'total_count': total_count,
+            'status_counts': status_counts,
+            'status_filter': status,
+        })
+
     logger.info("Registered backtest API routes")
