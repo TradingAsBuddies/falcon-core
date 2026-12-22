@@ -13,6 +13,7 @@ Components:
 from falcon_core.backtesting.engine import (
     BacktestEngine,
     BacktestResult,
+    BaseStrategyEngine,
     create_engine,
 )
 from falcon_core.backtesting.strategies.base import (
@@ -31,6 +32,7 @@ __all__ = [
     # Engine
     "BacktestEngine",
     "BacktestResult",
+    "BaseStrategyEngine",
     "create_engine",
     # Strategies
     "BaseStrategy",
