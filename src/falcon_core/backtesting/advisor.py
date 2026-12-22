@@ -280,7 +280,7 @@ class StrategyAdvisor:
         """Parse the advisor reply into a dict, or return None.
 
         Tries the whole string first (correct when the model emitted exactly one
-        JSON object, which the prefilled "{" makes the normal case), then falls
+        JSON object, which the system prompt asks for), then falls
         back to the outermost brace-delimited span for a reply wrapped in prose
         or a ```json fence. Deliberately not a bare regex: an unterminated object
         must fail here rather than appear to be "no JSON at all".
@@ -438,19 +438,20 @@ class StrategyAdvisor:
             response = client.messages.create(
                 model=self.model,
                 max_tokens=self.max_tokens,
-                temperature=0.3,
+                # No `temperature` and no assistant prefill (FAL-54). Current
+                # SDKs reject `temperature` ("unexpected keyword argument"),
+                # API version 2026-10-21 rejects it for every model, and Opus
+                # 4.6+ return a 400 on a prefilled assistant turn. The system
+                # prompt asks for bare JSON; _parse_proposal_json also accepts
+                # a fenced or prose-wrapped object.
                 system=(
                     "You are an expert quantitative trading strategy developer. "
                     "You analyze trading strategy code and backtest results, "
                     "then propose exactly ONE small, targeted improvement. "
-                    "Respond with a single valid JSON object and nothing else."
+                    "Respond with a single valid JSON object and nothing else: "
+                    "no prose before or after it, no code fence."
                 ),
-                messages=[
-                    {"role": "user", "content": prompt},
-                    # Prefill the opening brace: the reply is then JSON by
-                    # construction rather than something to regex out of prose.
-                    {"role": "assistant", "content": "{"},
-                ],
+                messages=[{"role": "user", "content": prompt}],
             )
         except Exception as e:
             logger.error(f"Claude API call failed for '{strategy_name}': {e}")
@@ -469,13 +470,17 @@ class StrategyAdvisor:
 
         # Parse response.
         #
-        # The reply was prefilled with "{", so put it back before parsing.
+        # The reply is the concatenated text blocks (newer models can return a
+        # thinking block first, so content[0] is not necessarily the text).
         # max_tokens=4000 used to truncate every answer; the regex could not match
         # JSON with no closing brace, and the failure returned None while the spend
         # was already recorded -- months of paid-for, silently discarded proposals
         # (falcon-core#18). Truncation is now detected explicitly and persisted.
         stop_reason = getattr(response, 'stop_reason', None)
-        content = '{' + response.content[0].text
+        content = ''.join(
+            getattr(block, 'text', '') for block in response.content
+            if getattr(block, 'type', 'text') == 'text'
+        )
 
         if stop_reason == 'max_tokens':
             logger.error(
