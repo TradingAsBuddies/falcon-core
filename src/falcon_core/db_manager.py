@@ -250,6 +250,7 @@ class DatabaseManager:
         self._migrate_strategy_roster_v2()
         self._create_advisor_tables()
         self._create_backtest_results_tables()
+        self._create_agent_memory_table()
         self._migrate_trading_columns()
         self._migrate_price_scale()
         logger.info("Database schema initialized successfully")
@@ -1274,6 +1275,39 @@ class DatabaseManager:
         self.execute('CREATE INDEX IF NOT EXISTS idx_parameter_history_strategy ON parameter_history(strategy_name)')
 
         logger.info("Backtest results tables created")
+
+    def _create_agent_memory_table(self):
+        """Create agent_memory table for strategy review/rotation reports.
+
+        This table stores reports from the proposal reviewer and strategy
+        rotation system for RAG access via the proposal review CLI.
+        """
+        if self.db_type == 'sqlite':
+            agent_sql = '''
+                CREATE TABLE IF NOT EXISTS agent_memory (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    agent_name TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    metadata TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            '''
+        else:  # postgresql
+            agent_sql = '''
+                CREATE TABLE IF NOT EXISTS agent_memory (
+                    id SERIAL PRIMARY KEY,
+                    agent_name VARCHAR(100) NOT NULL,
+                    category VARCHAR(100) NOT NULL,
+                    content TEXT NOT NULL,
+                    metadata JSONB,
+                    created_at TIMESTAMP NOT NULL,
+                    updated_at TIMESTAMP NOT NULL
+                )
+            '''
+        self.execute(agent_sql)
+        logger.info("Agent memory table created")
 
     def init_account(self, initial_balance: float = 10000.0):
         """Initialize account with starting balance"""
