@@ -6,6 +6,7 @@ setup(
     description="Falcon Trading Platform - Core Libraries",
     author="TradingAsBuddies",
     url="https://github.com/TradingAsBuddies/falcon-core",
+    license="MIT",
     packages=find_packages(where="src"),
     package_dir={"": "src"},
     python_requires=">=3.9",
@@ -58,7 +59,7 @@ setup(
     classifiers=[
         "Development Status :: 3 - Alpha",
         "Intended Audience :: Developers",
-        "License :: OSI Approved :: Apache Software License",
+        "License :: OSI Approved :: MIT License",
         "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
