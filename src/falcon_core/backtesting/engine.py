@@ -595,6 +595,141 @@ class SimpleBacktestEngine(BacktestEngine):
         )
 
 
+class BaseStrategyEngine:
+    """
+    Base class for executing BaseStrategy instances against market data.
+
+    Wraps SimpleBacktestEngine for the core execution logic (signal
+    generation, trade simulation, metric calculation). Subclasses override
+    load_strategy() to resolve a BaseStrategy from their preferred source
+    (e.g. DB roster, plugin directory, package import).
+
+    A RosterStrategyEngine adapter (implemented in falcon-trader) subclasses
+    this to load BaseStrategy from strategy_roster.strategy_code and run
+    promoted paper_trading strategies over their declared symbols.
+    """
+
+    name = "base_strategy_engine"
+
+    def __init__(
+        self,
+        initial_capital: float = 100000.0,
+        commission: float = 0.001,   # 0.1% per trade
+        slippage: float = 0.001,     # 0.1% slippage
+    ):
+        self.initial_capital = initial_capital
+        self.commission = commission
+        self.slippage = slippage
+        self.engine = SimpleBacktestEngine(
+            initial_capital, commission, slippage,
+        )
+
+    def load_strategy(self, strategy_name: str, **kwargs) -> BaseStrategy:
+        """
+        Load and instantiate a BaseStrategy subclass by name.
+
+        Subclasses override this to load from their preferred source.
+        The default implementation raises NotImplementedError.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} does not implement load_strategy()"
+        )
+
+    def run(
+        self,
+        strategy: BaseStrategy,
+        data: pd.DataFrame,
+        symbol: str = "UNKNOWN",
+    ):
+        """
+        Run a strategy against data.
+
+        Delegates to the wrapped SimpleBacktestEngine.
+
+        Args:
+            strategy: BaseStrategy instance to execute
+            data: OHLCV DataFrame
+            symbol: Symbol being traded
+
+        Returns:
+            BacktestResult
+        """
+        return self.engine.run(strategy, data, symbol)
+
+    def run_multiple(
+        self,
+        strategy: BaseStrategy,
+        data_dict: Dict[str, pd.DataFrame],
+    ) -> Dict[str, "BacktestResult"]:
+        """
+        Run a strategy against multiple symbols.
+
+        Args:
+            strategy: BaseStrategy instance to execute
+            data_dict: Dict mapping symbol -> OHLCV DataFrame
+
+        Returns:
+            Dict mapping symbol -> BacktestResult
+        """
+        return self.engine.run_multiple(strategy, data_dict)
+
+    def run_roster_strategy(
+        self,
+        db,
+        strategy_name: str,
+        symbols: list,
+        interval: str,
+        start_date,
+        end_date,
+        feed_cls=None,
+    ):
+        """
+        Execute a strategy from the strategy_roster over its declared symbols.
+
+        Loads the BaseStrategy subclass from strategy_roster.strategy_code via
+        load_strategies_from_db(), then runs it against each symbol's bars.
+
+        Args:
+            db: DatabaseManager instance
+            strategy_name: Name of the strategy in the roster
+            symbols: List of ticker symbols to trade
+            interval: Data interval (e.g. '5m', '1m')
+            start_date: Start date for historical data
+            end_date: End date for historical data
+            feed_cls: DataFeed class (default: lazy import DataFeed)
+
+        Returns:
+            Dict mapping symbol -> BacktestResult
+        """
+        from falcon_core.backtesting.strategy_loader import load_strategies_from_db
+        if feed_cls is None:
+            from falcon_core.backtesting.data_feed import DataFeed
+            feed_cls = DataFeed
+
+        strategy = self.load_strategy(strategy_name)
+        results = {}
+
+        feed = feed_cls()
+        for symbol in symbols:
+            try:
+                data = feed.get_historical_data(
+                    symbol=symbol,
+                    start_date=start_date,
+                    end_date=end_date,
+                    interval=interval,
+                    market_hours_only=True,
+                )
+                if data is None or data.empty:
+                    logger.warning("No data for %s on %s..%s", symbol, start_date, end_date)
+                    continue
+                result = self.run(strategy, data, symbol)
+                results[symbol] = result
+            except Exception as e:
+                logger.error("Roster strategy %s/%s failed: %s", strategy_name, symbol, e)
+
+        return results
+
+
 class BTBacktestEngine(BacktestEngine):
     """
     Event-driven backtest engine using bt library (MIT license).
