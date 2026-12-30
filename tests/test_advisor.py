@@ -14,6 +14,7 @@ Run inside the falcon-core container so falcon_core imports resolve:
       -v $PWD:/work -w /work localhost/falcon-core:latest \
       python -m pytest tests/test_advisor.py -v
 """
+import json
 import os
 import sys
 
@@ -58,7 +59,11 @@ class FakeDB:
             b['strategy_name'] = params[0] if params else None
             return b
         if q.startswith("INSERT INTO strategy_proposals"):
-            return 4242
+            # As DatabaseManager does on PostgreSQL: a row count, unless the
+            # statement returns the row and the caller fetches it.
+            if "RETURNING id" in q and fetch == 'one':
+                return {'id': 4242}
+            return 1
         if q.startswith("SELECT") and fetch == 'all':
             return []
         if q.startswith("SELECT") and fetch == 'one':
@@ -295,6 +300,14 @@ class _Client:
 
 
 ENOUGH = {'n_trades': 40, 'win_rate': 0.5, 'expectancy': 0.1, 'per_symbol': []}
+VALID_REPLY = json.dumps({
+    'proposal_type': 'param_change',
+    'proposed_code': (
+        'class S(BaseStrategy):\n'
+        '    def generate_signals(self, data):\n'
+        '        return []\n'
+    ),
+})
 REPLY = '{"analysis": "a", "proposed_code": "x = 2\\n", "rationale": "r"}'
 
 
@@ -316,3 +329,27 @@ def test_reply_is_parsed_from_text_blocks_after_a_thinking_block():
     adv = _run([_Block("thinking"), _Block("text", REPLY)])
     assert adv._client.messages.kwargs is not None
     assert StrategyAdvisor._parse_proposal_json(REPLY)["proposed_code"] == "x = 2\n"
+
+
+def test_proposal_id_is_the_new_row_not_a_row_count():
+    """The id was cursor.rowcount, so every run verified proposal #1."""
+    adv = StrategyAdvisor(FakeDB(), model='claude-haiku-4-5')
+    adv._client = _Client(_Response([_Block("text", VALID_REPLY)]))
+    proposal = adv.analyze_and_propose('s', 'x = 1\n', ENOUGH, historical_proposals=[])
+    assert proposal is not None, "the reply should pass validation"
+    assert proposal['id'] == 4242
+
+
+def test_proposal_id_on_a_real_sqlite_database(tmp_path):
+    from falcon_core.db_manager import DatabaseManager
+
+    db = DatabaseManager({'db_type': 'sqlite', 'db_path': str(tmp_path / 't.db')})
+    db.init_schema()
+    adv = StrategyAdvisor(db, model='claude-haiku-4-5')
+    ids = []
+    for name in ('first', 'second'):
+        adv._client = _Client(_Response([_Block("text", VALID_REPLY)]))
+        ids.append(adv.analyze_and_propose(
+            name, 'x = 1\n', ENOUGH, historical_proposals=[])['id'])
+    rows = db.execute('SELECT id, strategy_name FROM strategy_proposals ORDER BY id', fetch='all')
+    assert [(r['id'], r['strategy_name']) for r in rows] == list(zip(ids, ('first', 'second')))
