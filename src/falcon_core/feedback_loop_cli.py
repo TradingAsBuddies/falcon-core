@@ -110,7 +110,7 @@ def main(argv=None) -> int:
         scheduler = FeedbackLoopScheduler()
         if args.dry_run:
             logger.info("--dry-run: computing without persisting")
-        results = scheduler.run_feedback_loop(trading_date)
+        results = scheduler.run_feedback_loop(trading_date, dry_run=args.dry_run)
     except Exception as exc:
         logger.exception("Feedback loop failed for %s: %s", trading_date, exc)
         if args.as_json:

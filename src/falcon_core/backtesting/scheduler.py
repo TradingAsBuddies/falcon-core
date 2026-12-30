@@ -210,12 +210,16 @@ class FeedbackLoopScheduler:
             return strategies[strategy_name]
         raise ValueError(f"Unknown strategy: {strategy_name}")
 
-    def run_feedback_loop(self, trading_date: Optional[date] = None) -> Dict[str, Any]:
+    def run_feedback_loop(
+        self, trading_date: Optional[date] = None, dry_run: bool = False
+    ) -> Dict[str, Any]:
         """
         Run the feedback loop for a specific trading day.
 
         Args:
             trading_date: Date to analyze (default: previous trading day)
+            dry_run: Compute and return results without persisting anything
+                (no DB rows, no results file, no config write, no notification)
 
         Returns:
             Dictionary with results for each strategy
@@ -299,7 +303,7 @@ class FeedbackLoopScheduler:
                         }
 
                         # Store in database for web portal
-                        if self._results_store:
+                        if self._results_store and not dry_run:
                             try:
                                 record = BacktestRunRecord(
                                     strategy_name=strategy_name,
@@ -360,7 +364,7 @@ class FeedbackLoopScheduler:
                         strategy_results['adjustments'] = adjustments
 
                         # Auto-apply if enabled and adjustments are beneficial
-                        if self.auto_apply and adjustments.get('apply_recommended'):
+                        if self.auto_apply and not dry_run and adjustments.get('apply_recommended'):
                             new_params = adjustments.get('new_params', {})
                             if new_params:
                                 self._strategies[strategy_name]['params'] = new_params
@@ -368,7 +372,7 @@ class FeedbackLoopScheduler:
                                 logger.info(f"Auto-applied parameter adjustments for {strategy_name}")
 
                 # Store feedback result in database
-                if self._results_store and 'aggregate' in strategy_results:
+                if self._results_store and not dry_run and 'aggregate' in strategy_results:
                     try:
                         agg = strategy_results['aggregate']
                         adj = strategy_results.get('adjustments', {})
@@ -395,14 +399,17 @@ class FeedbackLoopScheduler:
 
             results['strategies'][strategy_name] = strategy_results
 
-        # Save results
-        results_file = self.results_dir / f"feedback_{trading_date.isoformat()}.json"
-        with open(results_file, 'w') as f:
-            json.dump(results, f, indent=2, default=str)
-        logger.info(f"Saved results to {results_file}")
+        if dry_run:
+            logger.info("Dry run: skipping results file, DB writes already skipped, no notification")
+        else:
+            # Save results
+            results_file = self.results_dir / f"feedback_{trading_date.isoformat()}.json"
+            with open(results_file, 'w') as f:
+                json.dump(results, f, indent=2, default=str)
+            logger.info(f"Saved results to {results_file}")
 
-        # Send notification
-        self._send_notification(results)
+            # Send notification
+            self._send_notification(results)
 
         self._last_run = datetime.now(self.TIMEZONE)
         return results
