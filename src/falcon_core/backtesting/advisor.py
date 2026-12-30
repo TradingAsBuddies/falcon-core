@@ -526,12 +526,15 @@ class StrategyAdvisor:
 
         # Store proposal
         now = datetime.now().isoformat()
-        proposal_id = self.db.execute(
+        # RETURNING, not execute()'s own result: on PostgreSQL that is a row count,
+        # so the id was always 1 and backtest_proposal tested proposal #1 every time.
+        row = self.db.execute(
             '''INSERT INTO strategy_proposals
                (strategy_name, proposal_type, current_code, proposed_code,
                 analysis_summary, change_description, expected_improvement,
                 api_cost_usd, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)''',
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+               RETURNING id''',
             (
                 strategy_name,
                 proposal_data.get('proposal_type', 'code_change'),
@@ -542,8 +545,10 @@ class StrategyAdvisor:
                 proposal_data.get('expected_improvement', ''),
                 cost,
                 now,
-            )
+            ),
+            fetch='one',
         )
+        proposal_id = row['id']
 
         return {
             'id': proposal_id,
